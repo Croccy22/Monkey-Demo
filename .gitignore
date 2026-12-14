@@ -1,0 +1,7 @@
+# The game's own data and anything extracted from it: never committed
+*.DAT
+*.SND
+*.O
+tools/build/
+*.mgt
+*.bin
