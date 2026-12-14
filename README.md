@@ -10,8 +10,10 @@ own copy of the game's files (MI1.DAT, MUSIC.SND). **None of that data is ever c
 - Done: MI1.DAT's format (below); `tools/mi4s.py` reads rooms and costumes; `tools/art.py MI1.DAT`
   writes `tools/build/art.bin` (room + 42 actor frames, 80K) and `build/data.asm` (font, palette, frame
   table, 3,952 fix-ups). Checked by rendering: the room and the walk cycles look right.
-- Written, **not yet assembled**: `tools/miblit.asm` (blitter-only demo, based on Sam-FPGA's
-  tools/scrolldemo). First error: line 586, `jr nz,da_none` out of range (make it `jp nz`); expect more.
+- `tools/miblit.asm` **assembles** (`tools/build.sh MI1.DAT`, pyz80 1.3.0 from pip): 16,987 bytes. Fixed on
+  14 Dec: 4 out-of-range `jr` in draw_actor's clipping; fix-ups for a see-through right pixel wrote the
+  left pixel's colour into the right nibble (now shifted up); the walk frame used only the low byte of
+  time/6; music_tick moved LOOP at the block change-over (racy) instead of half-way through. Not yet run.
 - To do: `mkdisk.py` (one AUTO CODE file at page 4: program padded to 32K, art, then 256K of music; only
   one copy, it won't fit twice), fill the music in on the board's web page (below), test on the SAM
   through Chrome (hands-free loop as in Sam-FPGA's PROJECT_NOTES, 13 Dec), measure FPS against the real game.

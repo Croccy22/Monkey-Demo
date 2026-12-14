@@ -523,13 +523,10 @@ draw_actor:
         ld l,(ix+8)
         ld h,(ix+9)
         ld a,6
-        call div_hl_a           ; HL / 6 (A = remainder)
-        ld a,l
-da_mod: cp 6
-        jr c,da_m6
-        sub 6
-        jr da_mod
-da_m6:  inc a
+        call div_hl_a           ; HL = time / 6
+        ld a,6
+        call div_hl_a           ; A = (time / 6) mod 6, all 16 bits of it
+        inc a
         ld c,a
 da_st:  ld a,(ix+10)
         add a,a
@@ -583,18 +580,18 @@ da_fr:  ld l,a                  ; IY... HL = frame_tab + n x 10
         ld hl,0
 da_nl:  ld a,h                  ; the visible left edge >= 128: off the screen
         or a
-        jr nz,da_none
+        jp nz,da_none
         ld a,l
         cp 128
-        jr nc,da_none
+        jp nc,da_none
         ld (a_x),a
         ld b,a
         ld a,(a_skip)
         ld c,a
         ld a,(iy+3)             ; width - skip
         sub c
-        jr c,da_none
-        jr z,da_none
+        jp c,da_none
+        jp z,da_none
         ld c,a
         ld a,128                ; at most 128 - x
         sub b
@@ -707,7 +704,11 @@ fx_l:   push bc
         or c
         ld (de),a
         jr fx_n
-fx_hi:  ld c,a
+fx_hi:  rlca                    ; the value (0-15) into the left pixel
+        rlca
+        rlca
+        rlca
+        ld c,a
         ld a,(de)
         and 0x0F
         or c
@@ -770,7 +771,7 @@ ms_r:   ld e,(hl)
         call se_w
         ld hl,0
         ld (mus_t),hl
-        xor a
+        ld a,1                  ; as music_tick sees mus_t 0: LOOP is block 1 already (mus_regs)
         ld (mus_ph),a
         ret
 ; START (block 0), LEN 65536 words, LOOP (block 1), LOOPLEN 65536 words, PERIOD 322, VOLUME 64
@@ -792,11 +793,18 @@ music_tick:                     ; half-way through each block, the loop goes to 
         or a
         sbc hl,de
 mt_1:   ld (mus_t),hl
-        ld de,BLOCKF            ; in block 1 (second half of the cycle): loop -> block 0
+        ; while a block plays, LOOP is set to the other one, half-way through it (well away from
+        ; the change-over, so the frame count can drift): 0 = mid block 0 to mid block 1, LOOP =
+        ; block 1; 1 = mid block 1 to mid block 0, LOOP = block 0
+        ld de,BLOCKF/2
         or a
         sbc hl,de
-        ld a,0                  ; 0: playing block 0, the loop should be block 1
-        jr c,mt_2
+        ld a,1
+        jr c,mt_2               ; before mid block 0
+        ld de,BLOCKF
+        sbc hl,de
+        ld a,0
+        jr c,mt_2               ; before mid block 1
         ld a,1
 mt_2:   ld hl,mus_ph
         cp (hl)
