@@ -4,4 +4,4 @@ set -e
 cd "$(dirname "$0")"
 python3 art.py "$1"
 pyz80 --nozip -o build/miblit.dsk --obj=build/miblit.bin --mapfile=build/miblit.map miblit.asm
-ls -l build/miblit.bin
+python3 mkdisk.py

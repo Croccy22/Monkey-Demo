@@ -116,6 +116,12 @@ main:   ld (bas_sp),sp
         ld a,(bas_hmpr)         ; no: say so on BASIC's screen? simplest: back to BASIC
         jp quit
 have_bl:
+        in a,(BL_DAT)           ; register 01: VERSION. 4 or more (build 210 on): see-through by
+        cp 4                    ; nibble in the blitter (MODE 0x22), no Z80 fix-ups
+        ld a,2
+        jr c,hb_old
+        ld a,0x22
+hb_old: ld (act_mode),a
         ld a,0x14               ; BURST 0, GAP 0
         out (BL_IDX),a
         xor a
@@ -641,12 +647,14 @@ da_w:   ld a,c
         ld (job+11),a
         ld a,KEY
         ld (job+12),a
-        ld a,2                  ; see-through copy
+        ld a,(act_mode)         ; see-through copy: 2 (by byte, then the fix-ups) or 0x22 (by nibble)
         ld (job+13),a
         ld a,1
         ld (job+14),a
         call bl_job
-        call fixups
+        ld a,(act_mode)
+        cp 2
+        call z,fixups
         ld a,(a_x)
         ld b,a
         ld a,(a_y)
@@ -725,6 +733,7 @@ a_skip: defb 0
 a_x:    defb 0
 a_y:    defb 0
 a_w:    defb 0
+act_mode: defb 2
 
 div_hl_a:                       ; HL = HL / A, A = the remainder
         ld c,a
@@ -1073,6 +1082,13 @@ int_frame:
         pop hl
         ld a,1
         ld (tick),a
+        push bc                 ; not back until INT has gone (bit 3 high), or it's taken and counted
+        ld b,64                 ; again (Sam-FPGA PROJECT_NOTES 14 Dec, samvid)
+iw_l:   in a,(STATUS)
+        and 8
+        jr nz,iw_x
+        djnz iw_l
+iw_x:   pop bc
 int_x:  pop af
         ei
         ret
