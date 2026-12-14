@@ -5,23 +5,30 @@ as Guybrush walks across it, two pirates walk too, all drawn by the SamFPGA blit
 frames a second on screen, and SAMantha plays the music. All graphics and music come from the owner's
 own copy of the game's files (MI1.DAT, MUSIC.SND). **None of that data is ever committed** (.gitignore).
 
-## Status (14 Dec 2026, evening)
+## Status (14 Dec 2026, late evening)
 
-- Done: MI1.DAT's format (below); `tools/mi4s.py` reads rooms and costumes; `tools/art.py MI1.DAT`
-  writes `tools/build/art.bin` (room + 42 actor frames, 80K) and `build/data.asm` (font, palette, frame
-  table, 3,952 fix-ups). Checked by rendering: the room and the walk cycles look right.
-- `tools/build.sh MI1.DAT` (pyz80 1.3.0 from pip): art, `miblit.asm` (17K), `mkdisk.py` -> `build/monkey.mgt`
-  ("AUTOmonkey", CODE 81920,376832: program padded to 32K, art, 256K of music as zeros) and
-  `build/music_map.json` (where the music's bytes go in the image: 515 runs).
-- Fixed on 14 Dec: 4 out-of-range `jr`; fix-ups for a see-through right pixel put the colour in the wrong
-  nibble; walk frame used only the low byte of time/6; music_tick moved LOOP at the change-over (now
-  half-way through a block); the frame interrupt was counted twice while INT stayed low (as samvid). On
-  blitter version 4+ (build 210 on) the actors use MODE 0x22 (see-through by nibble) and skip the fix-ups.
-- `tools/test_miblit.py` runs it in Sam-FPGA's SAM + blitter model (tools/scrolldemo): both blitter kinds
-  pass (art and music copied in, flips, camera 0-192, interrupts counted once, SAMantha set up, SPACE).
-- **On the card: `/Demos/monkeyblit.mgt`** (music filled in on the board's page from MUSIC.SND entry 7,
-  read back and compared: identical). Not yet run on the SAM. Run it from the File Manager or
-  `POST /api/fat/run?path=/Demos/monkeyblit.mgt`. To do: the owner's look, FPS against the real game.
+- **Version 2, the scene as the game shows it** (owner: the first SAM port struggled with this scene):
+  every object picture from room 28 and its scripts' animation on the game's clock (10 ticks a second):
+  the pirate on the chandelier and its chain (206), the candle (200), 368/369 (207), the nine pirate
+  groups at the tables (208-210), the three important-looking pirates (actor 3, costume 24, anim 6, each
+  its own sequence), the cook (actor 6, costume 26) in and out of the kitchen behind the post and the
+  round table (the z-plane), and Guybrush walking with the camera following. Music: 128K (11.9 s) looped.
+- How it draws: the room lives in the board's memory, 512 bytes a row; a changed object is copied into it
+  by the Z80 (a patch: the clean room with that picture on it) and marked for both screens; each frame on
+  the hidden screen either the whole window (camera moved) or the actors' old boxes and the marked places,
+  then the actors (see-through by nibble), then the z-plane pieces over the cook.
+- `test_miblit.py` (Sam-FPGA's model): both blitter kinds pass. Version 1 is on the card as
+  `/Demos/monkeyblit.mgt` (owner: 25 fps scrolling, 50 still); version 2 goes on as `/Demos/monkeyblit2.mgt`.
+
+## Room 28's data (the SAM port's MI1.DAT)
+
+- Header: +4 objects (52). Resource (+0x20): word 0 = the object table (16 bytes each: id, x/8, y/8, w/8,
+  h, ..., walk x, walk y, ..., its code); +0x10 palette; +0x29D/+0x2A3 entry and local scripts (21: id and
+  offset); last 256 bytes the colour map.
+- After it, one packed stream: the background (w x h / 2), 85 bytes, the z-plane (w / 8 a row), more; then
+  for objects 3-52 a 2-byte length and a packed picture (ending 0xFF): 1 byte, w x h / 2 pixels (a whole
+  rectangle, background included), w / 8 x h of the object's own z-plane. SCUMM draws the lower table
+  entries last (the mugs over the pirates). `mi4s.room_objects()`.
 
 ## The SCUMM Bar's music: MUSIC.SND entry 7
 

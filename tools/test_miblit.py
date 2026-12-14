@@ -52,7 +52,7 @@ class Sam(ts.Sam):
         prog = open(os.path.join(B, 'miblit.bin'), 'rb').read()
         art = open(os.path.join(B, 'art.bin'), 'rb').read()
         self.art = art
-        mus = bytes((i * 7) & 255 for i in range(256 * 1024))
+        mus = bytes((i * 7) & 255 for i in range(128 * 1024))
         data = prog + bytes(0x8000 - len(prog)) + art + mus
         self.mus = mus
         for i in range(0, len(data), PAGE):
@@ -139,9 +139,20 @@ def main():
             v = s.ram[5]
             f0 = (v[sym['frames'] - 0x4000] | v[sym['frames'] - 0x4000 + 1] << 8, len(s.flips), f)
             ap_ = sym['ART_PAGES']
-            ok = all(bytes(s.ext.get(32 + p, b'')) == s.art[p * PAGE:(p + 1) * PAGE] for p in range(ap_))
-            check(ok, 'the art is in the board memory from page 32')
-            ok = all(bytes(s.ext.get(32 + ap_ + p, b'')) == s.mus[p * PAGE:(p + 1) * PAGE] for p in range(16))
+            ok = all(bytes(s.ext.get(32 + p, b'')) == s.art[p * PAGE:(p + 1) * PAGE] for p in range(5, ap_))
+            check(ok, 'the patches, frames and pieces are in the board memory from page 37')
+            room = b''.join(bytes(s.ext.get(32 + p, bytes(PAGE))) for p in range(5))
+            import re
+            rects = [tuple(map(int, m.groups())) for m in re.finditer(
+                r'defb \d+,\d+,\d+,(\d+),(\d+),(\d+),(\d+),(\d+)   ; object', open(os.path.join(B, 'data.asm')).read())]
+            inside = set()
+            for xl, xh, y, wb, h in rects:
+                for yy in range(y, y + h):
+                    for xx in range(xl + 256 * xh, xl + 256 * xh + wb):
+                        inside.add(yy * 512 + xx)
+            diff = [i for i in range(144 * 512) if room[i] != s.art[i]]
+            check(diff and all(i in inside for i in diff), 'the room in the board memory: objects changed (%d bytes), only where they are' % len(diff))
+            ok = all(bytes(s.ext.get(32 + ap_ + p, b'')) == s.mus[p * PAGE:(p + 1) * PAGE] for p in range(8))
             check(ok, 'the music is in the board memory after it')
         if a.png and f % 100 == 99:
             s.screen_png(os.path.join(a.png, 'v%d_f%04d.png' % (a.version, f + 1)))

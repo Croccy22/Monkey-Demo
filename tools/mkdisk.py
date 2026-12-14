@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """mkdisk.py - build/monkey.mgt: one CODE file, "AUTOmonkey" (loads at 81920, page 4, and runs itself, so
 the disk boots straight into it): the program padded to 32K (pages 4-5), the art (build/art.bin, from
-page 6), then 256K of music (16 pages), left as zeros here. Only one copy: it won't fit twice.
+page 6), then 128K of music (8 pages), left as zeros here. Only one copy: it won't fit twice.
 
 The music is filled in on the board's web page from the owner's MUSIC.SND, so none of it passes through
 here. build/music_map.json says where it goes: "runs", [image offset, bytes] in the order of the music's
@@ -15,7 +15,7 @@ sys.path.insert(0, HERE)
 import snap128  # noqa: E402
 
 B = os.path.join(HERE, 'build')
-MUSIC = 256 * 1024
+MUSIC = 128 * 1024
 prog = open(os.path.join(B, 'miblit.bin'), 'rb').read()
 if len(prog) > 0x6000:
     raise SystemExit('the program is %d bytes: it must end below 6000 (its buffer)' % len(prog))

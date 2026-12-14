@@ -1,18 +1,30 @@
-; miblit.asm - the blitter's Monkey Island test: the SCUMM Bar from the owner's own MI1.DAT (art.py),
-; scrolling as Guybrush walks across it, two pirates walking too, drawn by the board's blitter, with
-; the music played by SAMantha. For comparing with the SAM port as it is (the Z80 drawing).
+; miblit.asm - the blitter's Monkey Island test: the SCUMM Bar (room 28) from the owner's own MI1.DAT
+; (art.py), as the game shows it, drawn by the board's blitter, with the music played by SAMantha. For
+; a feel of how a port of the game would act on the blitter.
 ;
-; Each frame, on the hidden screen: if the camera moved, the whole room window (256 x 144) is one
-; copy job from the room in the board's memory; if not, only the places the actors were are put
-; back. Then each actor is a see-through copy, and the Z80 puts right the bytes with one see-through
-; pixel (art.py). Shown at the next frame interrupt. Frames a second at the bottom right.
-; SPACE goes back to BASIC.
+; What moves, as room 28's scripts do it, on the game's clock (a tick every 6/60 s: 10 a second):
+; - the pirate on the chandelier and its chain, every tick (script 206);
+; - the candle, a random picture every tick (200);
+; - object 368/369, 1 s and 2 s (207);
+; - the pirates at the tables: every 4-7 ticks a group plays its 3 pictures there and back (208-210);
+; - the three important-looking pirates (actor 3), each its own sequence of pictures;
+; - the cook (actor 6) comes out of the kitchen, walks, goes back; he passes behind the post and the
+;   round table (the room's z-plane);
+; and Guybrush walks across the room, the camera following him (every frame, smoothly).
+;
+; The room is in the board's memory, 512 bytes a row. An object that changes is copied into it there by
+; the Z80 (its picture is a patch: the room with the picture on it, art.py) and the place is marked for
+; both screens. Each frame, on the hidden screen: if the camera moved, the whole window (256 x 144) is
+; one copy job; if not, the places the actors were and the marked places are copied back. Then each
+; actor is a see-through copy (by nibble on blitter version 4 and later), and for the cook, the pieces
+; of the room in front of him are copied over him again (see-through). Shown at the next frame
+; interrupt. Frames a second at the bottom right. SPACE goes back to BASIC.
 ;
 ; Loading: one CODE file at 81920 (page 4), runs itself: the program (pages 4-5), then the art
-; (ART_PAGES pages, from page 6) and the music (16 pages: 23.8 s of 8-bit samples at 11 kHz, filled
-; in from MUSIC.SND when the disk is made on the board's web page). Both are copied into the board's
-; memory (from page BIMG there) first. Then pages 6-7 and 8-9 are the two screens.
-; A 512K SAM; the blitter's FPGA build (V2 build 208 or later). Assemble: build.sh.
+; (ART_PAGES pages, from page 6) and the music (8 pages: 11.9 s of 8-bit samples at 11 kHz, filled in
+; from MUSIC.SND when the disk is made on the board's web page). Both are copied into the board's memory
+; (from page BIMG there) first. Then pages 6-7 and 8-9 are the two screens.
+; A 512K SAM; the blitter's FPGA build (V2 build 208 or later; 212 or later keeps the interrupts).
 
 LMPR:    equ 250
 HMPR:    equ 251
@@ -22,6 +34,7 @@ STATUS:  equ 249
 LINEINT: equ 249
 BORDER:  equ 254
 LEPR:    equ 128
+HEPR:    equ 129
 BL_IDX:  equ 0xCE
 BL_DAT:  equ 0xCF
 SE_IDX:  equ 0xC0              ; SAMantha
@@ -30,15 +43,17 @@ SE_DAT:  equ 0xC1
 SCRA:    equ 6                 ; the screens' first pages
 SCRB:    equ 8
 LOADPG:  equ 6                 ; the art and music, as loaded
-MUS_PAGES: equ 16
+MUS_PAGES: equ 8
 BIMG:    equ 32                ; their first page in the board's memory
 MUSPG:   equ BIMG+ART_PAGES
 STACKTOP: equ 0x7F00
 BUF:     equ 0x6000            ; 4K, for copying into the board's memory
-ROOMW:   equ 320               ; the room: bytes a row
 ROOMH:   equ 144
 CAMMAX:  equ 192               ; the camera's furthest place, bytes (640 - 256 pixels)
-BLOCKF:  equ 596               ; frames a 128K block of music lasts (period 322: 11015 Hz)
+TICKF:   equ 5                 ; frames a game tick (50 / 10)
+NACT:    equ 5
+NDIRTY:  equ 12                ; marked places a screen can hold (more: the whole window)
+HIDE:    equ 450               ; frames the cook stays in the kitchen
 
 ; variables (page 5)
 frames:   equ 0x7000           ; 2 bytes, the frame interrupts
@@ -61,18 +76,38 @@ fps_dirty: equ 0x701E
 cam:      equ 0x701F           ; the camera (bytes, 0-CAMMAX)
 job:      equ 0x7020           ; 15 bytes: the blitter's registers 02-10
 numbuf:   equ 0x7030
-mus_t:    equ 0x7040           ; 2 bytes: frames into the music's two blocks (0 - 2 x BLOCKF)
-mus_ph:   equ 0x7042           ; the block whose loop was set last (0, 1)
+gt_acc:   equ 0x7040           ; frames towards the next game tick
+seed:     equ 0x7041
+cand_cur: equ 0x7042
+chand_st: equ 0x7043
+flip_cur: equ 0x7044
+flip_wt:  equ 0x7045
+grp_cur:  equ 0x7046           ; the group playing (255: none)
+grp_st:   equ 0x7047
+grp_wt:   equ 0x7048
+act_mode: equ 0x7049           ; the actors' MODE: 2 (by byte) or 0x22 (by nibble, version 4 on)
+fg_sx:    equ 0x704A           ; fg_over: the actor's box on the screen
+fg_y:     equ 0x704B
+fg_w:     equ 0x704C
+fg_h:     equ 0x704D
+fg_px:    equ 0x704E           ; 2 bytes: a piece's left edge on the screen (signed)
+fg_n:     equ 0x7050
+grp_shown: equ 0x7051          ; 9 bytes: the picture each group shows
 ; per screen (A at scr_a, B at scr_b): the camera it was drawn at (255 = never) and the actors' boxes
-; (3 x 4 bytes: x byte, y, width, height; width 0 = none)
-scr_a:    equ 0x7050
-scr_b:    equ 0x7060
-; the actors: 3 x 16 bytes
-act:      equ 0x7080
-NACT:     equ 3
-; actor: +0 x (quarter pixels, 2 bytes), +2 y (feet), +3 dir (0 right, 1 left), +4 speed (quarter
-; pixels a frame), +5 min x (8-pixel units), +6 max x (8-pixel units), +7 state (0 walking, else frames
-; left standing), +8 anim time (2 bytes), +10 actor number (frame table block), +11 pause (frames)
+; (NACT x 4 bytes: x byte, y, width, height; width 0 = none)
+scr_a:    equ 0x7060
+scr_b:    equ 0x7080
+; per screen: the marked places: a count, then NDIRTY x 5 bytes (room x byte (2), y, width, height)
+dirty_a:  equ 0x70A0
+dirty_b:  equ 0x70E0
+; the actors: NACT x 16 bytes
+act:      equ 0x7140
+; actor: +0 x (quarter pixels, 2 bytes), +2 y (feet), +3 dir (0 right, 1 left), +4 speed (quarter pixels
+; a frame), +5 min x (8-pixel units), +6 max x (8-pixel units), +7 state (0 walking, else frames left
+; standing), +8 walk time (2 bytes; kind 1: the place in its sequence), +10 first frame (kind 1: the
+; sequence's start, 2 bytes), +11 frames a direction, +12 pause (frames), +13 kind (0 walks, 1 a sequence
+; on the game's clock, 2 the cook: walks, goes into the kitchen, in front of the room's z-plane no),
+; +14 frames left in the kitchen (2 bytes)
 
         dump 4,0
         org 0
@@ -112,12 +147,9 @@ main:   ld (bas_sp),sp
         out (BL_IDX),a
         in a,(BL_DAT)
         cp 0x42
-        jr z,have_bl
-        ld a,(bas_hmpr)         ; no: say so on BASIC's screen? simplest: back to BASIC
-        jp quit
-have_bl:
-        in a,(BL_DAT)           ; register 01: VERSION. 4 or more (build 210 on): see-through by
-        cp 4                    ; nibble in the blitter (MODE 0x22), no Z80 fix-ups
+        jp nz,quit
+        in a,(BL_DAT)           ; register 01: VERSION. 4 or more (build 210 on): see-through by nibble
+        cp 4
         ld a,2
         jr c,hb_old
         ld a,0x22
@@ -159,9 +191,31 @@ hb_old: ld (act_mode),a
         out (VMPR),a
         ld a,SCRB
         ld (back),a
+        ld hl,var_init          ; the game's state
+        ld de,gt_acc
+        ld bc,var_init_end-var_init
+        ldir
+        ld hl,grp_shown         ; every group on its first picture
+        ld b,NGROUPS
+mz_g:   ld (hl),0
+        inc hl
+        djnz mz_g
         ld a,255
         ld (scr_a),a
         ld (scr_b),a
+        xor a
+        ld (dirty_a),a
+        ld (dirty_b),a
+        ld hl,scr_a+1           ; no boxes yet
+        ld b,NACT*4
+mz_a:   ld (hl),a
+        inc hl
+        djnz mz_a
+        ld hl,scr_b+1
+        ld b,NACT*4
+mz_b:   ld (hl),a
+        inc hl
+        djnz mz_b
         ld hl,act_init
         ld de,act
         ld bc,NACT*16
@@ -178,7 +232,7 @@ hb_old: ld (act_mode),a
         ld (fps_dirty),a
         ei
 
-; ---------------------------------------------------------------- the loop: move, draw, wait, show
+; ---------------------------------------------------------------- the loop: move, tick, draw, wait, show
 mi_loop:
         di
         ld hl,(frames)
@@ -196,9 +250,19 @@ mi_loop:
 ml_cap: ld a,50
 ml_df:  ld (dfr),a
         call move_all
-        call music_tick
+        ld a,(dfr)              ; the game's clock
+        ld hl,gt_acc
+        add a,(hl)
+        ld (hl),a
+ml_gt:  ld a,(gt_acc)
+        cp TICKF
+        jr c,ml_fps
+        sub TICKF
+        ld (gt_acc),a
+        call game_tick
+        jr ml_gt
 
-        ld hl,(frames)          ; once a second: the frames shown in it
+ml_fps: ld hl,(frames)          ; once a second: the frames shown in it
         ld de,(fps_mark)
         or a
         sbc hl,de
@@ -253,7 +317,7 @@ ml_rel: ld a,0x7F
         jr nc,ml_rel
         jp quit
 
-; ---------------------------------------------------------------- moving
+; ---------------------------------------------------------------- moving (every frame)
 move_all:
         ld ix,act
         ld b,NACT
@@ -264,8 +328,7 @@ ma_l:   push bc
         pop bc
         djnz ma_l
         ; the camera: Guybrush (actor 0) in the middle, within the room
-        ld l,(ix-48+0)
-        ld h,(ix-48+1)
+        ld hl,(act+0)
         srl h                   ; quarter pixels -> bytes (/8)
         rr l
         srl h
@@ -289,7 +352,27 @@ mc_2:   ld a,l
         ret
 
 move_one:                       ; ix = the actor; dfr frames of it
+        ld a,(ix+13)
+        cp 1
+        ret z                   ; a sequence: moved by the game's clock
+        cp 2
+        jr nz,mo_go
+        ld l,(ix+14)            ; the cook in the kitchen: count down
+        ld h,(ix+15)
+        ld a,h
+        or l
+        jr z,mo_go
         ld a,(dfr)
+        ld e,a
+        ld d,0
+        or a
+        sbc hl,de
+        jr nc,mo_k
+        ld hl,0
+mo_k:   ld (ix+14),l
+        ld (ix+15),h
+        ret
+mo_go:  ld a,(dfr)
         or a
         ret z
         ld b,a
@@ -347,24 +430,261 @@ mo_cl:  or a
 mo_stop:
         ld (ix+0),e
         ld (ix+1),d
-        ld a,(ix+11)
+        ld a,(ix+13)            ; the cook at the kitchen door: in he goes
+        cp 2
+        jr nz,mo_st
+        ld a,(ix+3)
+        or a
+        jr nz,mo_st
+        inc a
+        ld (ix+3),a             ; (he comes out facing left)
+        ld (ix+14),HIDE & 255
+        ld (ix+15),HIDE >> 8
+        ret
+mo_st:  ld a,(ix+12)
         ld (ix+7),a
 mo_next:
-        djnz mo_f
+        dec b
+        jp nz,mo_f
+        ret
+
+; ---------------------------------------------------------------- the game's clock (10 a second)
+game_tick:
+        ld ix,act               ; the sequences: the next picture
+        ld b,NACT
+gs_l:   ld a,(ix+13)
+        cp 1
+        jr nz,gs_n
+        ld l,(ix+8)
+        ld h,(ix+9)
+        inc hl
+        ld a,(hl)
+        cp 255
+        jr nz,gs_s
+        ld l,(ix+10)
+        ld h,(ix+11)
+gs_s:   ld (ix+8),l
+        ld (ix+9),h
+gs_n:   ld de,16
+        add ix,de
+        djnz gs_l
+
+        ld a,3                  ; the candle: a random one (200)
+        call rand_n
+        ld hl,cand_cur
+        cp (hl)
+        jr z,gt_ch
+        ld (hl),a
+        add a,P_CANDLE
+        call patch
+
+gt_ch:  ld a,(chand_st)         ; the pirate on the chandelier and its chain (206)
+        inc a
+        cp 6
+        jr c,gt_c1
+        xor a
+gt_c1:  ld (chand_st),a
+        push af
+        add a,P_CHAND
+        call patch
+        pop af
+gt_c2:  cp 3
+        jr c,gt_c3
+        sub 3
+        jr gt_c2
+gt_c3:  add a,P_CHAIN
+        call patch
+
+        ld hl,flip_wt           ; 369 for 1 s, 368 for 2 s (207)
+        dec (hl)
+        jr nz,gt_gr
+        ld a,(flip_cur)
+        xor 1
+        ld (flip_cur),a
+        ld (hl),10
+        jr z,gt_f1
+        ld (hl),20
+gt_f1:  add a,P_FLIP
+        call patch
+
+gt_gr:  ld a,(grp_cur)          ; the pirates at the tables (208-210)
+        cp 255
+        jr z,gt_g3
+        ld c,a
+        ld a,(grp_st)
+        ld e,a
+        ld d,0
+        ld hl,pingpong
+        add hl,de
+        ld b,(hl)               ; the picture (0-2)
+        inc a
+        ld (grp_st),a
+        cp 6
+        jr c,gt_g1
+        ld a,255
+        ld (grp_cur),a
+gt_g1:  ld e,c
+        ld hl,grp_shown
+        add hl,de
+        ld a,(hl)
+        cp b
+        jr z,gt_g3
+        ld (hl),b
+        ld a,c                  ; patch P_GROUPS + group x 3 + picture
+        add a,a
+        add a,c
+        add a,b
+        add a,P_GROUPS
+        call patch
+gt_g3:  ld hl,grp_wt
+        dec (hl)
+        ret nz
+        ld a,4
+        call rand_n
+        add a,4
+        ld (grp_wt),a
+        ld a,NGROUPS
+        call rand_n
+        ld (grp_cur),a
+        xor a
+        ld (grp_st),a
+        ret
+
+pingpong:
+        defb 0,1,2,2,1,0
+
+rand_n:                         ; A = 0 .. n-1 (n in A, at most 128)
+        push bc
+        ld c,a
+        ld a,(seed)
+        ld b,a
+        add a,a
+        add a,a
+        add a,b
+        add a,0x17
+        ld b,a
+        ld a,r
+        xor b
+        ld (seed),a
+        and 0x7F
+rn_l:   cp c
+        jr c,rn_x
+        sub c
+        jr rn_l
+rn_x:   pop bc
+        ret
+
+; patch A: the object's picture into the room in the board's memory (the Z80: HMPR bit 7 puts the board's
+; memory at 8000 (LEPR) and C000 (HEPR)), then the place marked for both screens
+patch:  push ix
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,patch_tab
+        add hl,de
+        push hl
+        pop ix                  ; IX = page, offset (2), x (2), y, width, height
+        ld a,0x80
+        out (HMPR),a
+        ld a,(ix+0)
+        add a,BIMG
+        out (LEPR),a
+        ld l,(ix+1)
+        ld h,(ix+2)
+        set 7,h                 ; the source at 8000 + offset
+        ld c,(ix+5)             ; C = the room's row
+        ld b,(ix+7)             ; B = rows
+pt_row: push bc
+        ld a,c                  ; the row's page and place: BIMG + row / 32, C000 + (row & 31) x 512 + x
+        rrca
+        rrca
+        rrca
+        rrca
+        rrca
+        and 7
+        add a,BIMG
+        out (HEPR),a
+        ld a,c
+        and 31
+        add a,a
+        add a,0xC0
+        ld d,a
+        ld e,0
+        ld a,e                  ; + x (0-319)
+        add a,(ix+3)
+        ld e,a
+        ld a,d
+        adc a,(ix+4)
+        ld d,a
+        ld c,(ix+6)
+        ld b,0
+        ldir
+        pop bc
+        inc c
+        djnz pt_row
+        ld hl,dirty_a
+        call mark
+        ld hl,dirty_b
+        call mark
+        pop ix
+        ret
+
+mark:   ld a,(hl)               ; HL = a screen's marked places; IX the patch
+        cp NDIRTY
+        jr c,mk_ok
+        ld a,255                ; full: that screen draws the whole window next time
+        ld de,dirty_a
+        or a
+        sbc hl,de
+        jr nz,mk_b
+        ld (scr_a),a
+        ret
+mk_b:   ld (scr_b),a
+        ret
+mk_ok:  inc (hl)
+        ld e,a
+        add a,a
+        add a,a
+        add a,e
+        inc a
+        ld e,a
+        ld d,0
+        add hl,de
+        ld a,(ix+3)
+        ld (hl),a
+        inc hl
+        ld a,(ix+4)
+        ld (hl),a
+        inc hl
+        ld a,(ix+5)
+        ld (hl),a
+        inc hl
+        ld a,(ix+6)
+        ld (hl),a
+        inc hl
+        ld a,(ix+7)
+        ld (hl),a
         ret
 
 ; ---------------------------------------------------------------- drawing (the screen in HMPR at 8000)
 draw_frame:
-        ld a,(back)             ; IY = this screen's record
+        ld a,(back)             ; IY = this screen's record, HL its marked places
         ld iy,scr_a
+        ld hl,dirty_a
         cp SCRA
         jr z,df_r
         ld iy,scr_b
-df_r:   ld a,(cam)
+        ld hl,dirty_b
+df_r:   push hl
+        ld a,(cam)
         cp (iy+0)
         jr z,df_restore
         ld (iy+0),a
         call blit_room          ; the camera moved: the whole window
+        pop hl
+        ld (hl),0               ; (marked places in it already)
         jr df_actors
 df_restore:                     ; the same camera: the actors' old boxes from the room
         push iy
@@ -388,6 +708,21 @@ dr_l:   push bc
         pop hl
         pop bc
         djnz dr_l
+        pop hl                  ; then the marked places
+        ld b,(hl)
+        ld (hl),0
+        inc hl
+        ld a,b
+        or a
+        jr z,df_actors
+dm_l:   push bc
+        push hl
+        call blit_marked
+        pop hl
+        ld de,5
+        add hl,de
+        pop bc
+        djnz dm_l
 df_actors:
         ld ix,act
         push iy
@@ -406,7 +741,16 @@ da_l:   push bc
         inc hl
         ld (hl),d
         inc hl
-        ld de,16
+        ld a,c
+        or a
+        jr z,da_nf
+        ld a,(ix+13)            ; the cook: the room in front of him over him again
+        cp 2
+        jr nz,da_nf
+        push hl
+        call fg_over
+        pop hl
+da_nf:  ld de,16
         add ix,de
         pop bc
         djnz da_l
@@ -417,85 +761,124 @@ blit_room:
         ld a,(cam)
         ld l,a
         ld h,0
-        call room_src           ; HL + A = the room's address + HL
-        ld b,0
-        ld c,0                  ; DST 8000
+        ld e,0
+        call room_src
+        ld bc,0                 ; DST 8000
         ld d,ROOMH
         ld e,128
         jp room_job
 
-; box: B = x byte, E = y, C = width, D = height: the room under it, at the camera
-blit_box:
-        ld a,e                  ; HL = y x 320 + cam + x
-        push bc
-        push de
+; a marked place (HL -> room x (2), y, width, height) where it's in the window
+blit_marked:
+        ld e,(hl)
+        inc hl
+        ld d,(hl)
+        inc hl
+        push hl
+        ld a,(cam)              ; DE = its left edge on the screen (signed)
         ld l,a
         ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl               ; y x 64
-        ld d,h
+        ex de,hl
+        or a
+        sbc hl,de
+        ex de,hl
+        pop hl
+        ld a,(hl)               ; y
+        inc hl
+        ld c,(hl)               ; width
+        inc hl
+        ld b,(hl)               ; height
+        ld l,a
+        ld h,b                  ; L = y, H = height
+        push hl
+        call clip_x             ; DE left (signed), C width -> B x, C width (0: none)
+        pop hl
+        ld a,c
+        or a
+        ret z
         ld e,l
-        add hl,hl
-        add hl,hl               ; y x 256
-        add hl,de               ; y x 320
-        ld a,(cam)
-        ld e,a
-        ld d,0
-        add hl,de
-        pop de
-        pop bc
-        ld a,b
-        push bc
+        ld d,h
+        jp blit_box
+
+; DE = a left edge on the screen in bytes (signed), C = width: B = the visible left edge, C = the visible
+; width within 0-127 (0: none)
+clip_x: bit 7,d
+        jr z,cx_pos
+        ld a,e                  ; off the left: width + left
+        add a,c
+        jr nc,cx_none           ; (wholly off: no carry... the left is at least -255)
+        jr z,cx_none
+        bit 7,a
+        jr nz,cx_none
         ld c,a
         ld b,0
-        add hl,bc
-        pop bc
+        jr cx_right
+cx_pos: ld a,d
+        or a
+        jr nz,cx_none
+        ld a,e
+        cp 128
+        jr nc,cx_none
+        ld b,a
+cx_right:
+        ld a,128                ; at most 128 - x
+        sub b
+        cp c
+        ret nc
+        ld c,a
+        ret
+cx_none:
+        ld c,0
+        ret
+
+; box: B = x byte, E = y, C = width, D = height: the room under it, at the camera
+blit_box:
+        push bc
         push de
-        call room_src
-        pop de
-        ld a,e                  ; DST = y x 128 + x
-        push af
-        ld e,c                  ; width
-        pop af
-        push hl
-        push af
+        ld a,(cam)              ; HL = cam + x
+        add a,b
         ld l,a
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
+        ld a,0
+        adc a,0
+        ld h,a
+        call room_src           ; (E = y)
+        pop de
+        pop bc
+        push bc
+        ld a,e                  ; DST = y x 128 + x
+        call line_addr
         ld a,l
         or b
-        ld c,a
+        ld l,a
+        pop bc
+        ld e,c                  ; E = width, D = height
+        ld c,l
         ld b,h
-        pop af
-        pop hl
-        jp room_job_bc
+        jp room_job
 
-; HL = an offset in the room -> job SRC (the room is at BIMG x 16384 in the board's memory)
+; E = a row, HL = a byte in it (0-319) -> job SRC: the room at BIMG x 16384 in the board's memory, 512
+; bytes a row (so 144 rows are 72K: 17 bits)
 room_src:
+        ld a,e
+        and 127
+        add a,a
+        add a,h
+        ld h,a
         ld (job+0),hl
-        xor a
-        ld (job+2),a
+        ld a,e
+        rlca
+        and 1
+        ld b,a
         ld a,(job+1)
         add a,(BIMG & 3) * 64
         ld (job+1),a
         ld a,BIMG >> 2
-        adc a,0
+        adc a,b
         ld (job+2),a
         ret
 
 ; a copy from the room: SRC set; DST = 8000 + BC, D rows, E bytes
 room_job:
-room_job_bc:
         ld a,b
         or 0x80
         ld (job+4),a
@@ -505,7 +888,7 @@ room_job_bc:
         ld (job+5),a
         ld a,d
         ld (job+6),a
-        ld hl,ROOMW
+        ld hl,512
         ld (job+7),hl
         ld hl,128
         ld (job+9),hl
@@ -518,10 +901,18 @@ room_job_bc:
         jp bl_job
 
 ; ---------------------------------------------------------------- an actor
-; ix = the actor. Draws it (see-through) and puts the fix-ups in. Returns its box on the screen:
+; ix = the actor. Draws it (see-through). Returns its box on the screen:
 ; B x byte, E y, C width (0: not on the screen), D height.
 draw_actor:
-        ; the frame: block (actor x 2 + dir) x NFR + (walking ? 1 + (time / 6) mod 6 : 0)
+        ld a,(ix+13)
+        cp 1
+        jr z,da_seq
+        cp 2
+        jr nz,da_walk
+        ld a,(ix+14)            ; the cook in the kitchen: nothing
+        or (ix+15)
+        jp nz,da_none
+da_walk:                        ; first + dir x frames + (walking ? 1 + (time / 6) mod (frames - 1) : 0)
         ld a,(ix+7)
         or a
         ld c,0
@@ -529,33 +920,31 @@ draw_actor:
         ld l,(ix+8)
         ld h,(ix+9)
         ld a,6
-        call div_hl_a           ; HL = time / 6
-        ld a,6
-        call div_hl_a           ; A = (time / 6) mod 6, all 16 bits of it
+        call div_hl_a
+        ld a,(ix+11)
+        dec a
+        call div_hl_a
         inc a
         ld c,a
-da_st:  ld a,(ix+10)
-        add a,a
-        add a,(ix+3)
-        ld b,a
-        ld a,c
-        ld c,NFR
-da_blk: dec b
-        jp m,da_fr
-        add a,c
-        jr da_blk
-da_fr:  ld l,a                  ; IY... HL = frame_tab + n x 10
+da_st:  ld a,(ix+3)
+        or a
+        ld a,(ix+10)
+        jr z,da_r
+        add a,(ix+11)
+da_r:   add a,c
+        jr da_fr
+da_seq: ld l,(ix+8)             ; a sequence: the picture it's at
+        ld h,(ix+9)
+        ld a,(hl)
+da_fr:  ld l,a                  ; IY = frame_tab + n x 8
         ld h,0
         add hl,hl
-        ld d,h
-        ld e,l
         add hl,hl
         add hl,hl
-        add hl,de
         ld de,frame_tab
         add hl,de
         push hl
-        pop iy                  ; (the screen record is saved by the caller's HL)
+        pop iy
 
         ; screen x (bytes, signed) = x / 8 - cam - feet x
         ld l,(ix+0)
@@ -574,7 +963,6 @@ da_fr:  ld l,a                  ; IY... HL = frame_tab + n x 10
         ld e,(iy+5)
         or a
         sbc hl,de               ; HL = sx
-        ld (a_sx),hl
         ; skip = sx < 0 ? -sx : 0
         xor a
         ld (a_skip),a
@@ -645,16 +1033,13 @@ da_w:   ld a,c
         ld (job+9),hl
         xor a
         ld (job+11),a
-        ld a,KEY
+        ld a,(iy+7)             ; the frame's see-through colour
         ld (job+12),a
-        ld a,(act_mode)         ; see-through copy: 2 (by byte, then the fix-ups) or 0x22 (by nibble)
+        ld a,(act_mode)
         ld (job+13),a
         ld a,1
         ld (job+14),a
         call bl_job
-        ld a,(act_mode)
-        cp 2
-        call z,fixups
         ld a,(a_x)
         ld b,a
         ld a,(a_y)
@@ -667,73 +1052,10 @@ da_none:
         ld c,0
         ret
 
-; the fix-ups: each y, column, value (bit 7: keep the left pixel, put the value in the right; else keep
-; the right, put value x 16 in the left)
-fixups:
-        ld l,(iy+7)
-        ld h,(iy+8)
-        ld b,(iy+9)
-        ld a,b
-        or a
-        ret z
-fx_l:   push bc
-        ld a,(hl)               ; y
-        inc hl
-        push hl
-        ld e,a
-        ld a,(a_y)
-        add a,e
-        call line_addr          ; HL = the line
-        ex de,hl
-        pop hl
-        ld a,(a_skip)           ; column - skip, within the width?
-        ld c,a
-        ld a,(hl)
-        inc hl
-        sub c
-        jr c,fx_skip
-        ld c,a
-        ld a,(a_w)
-        dec a
-        cp c
-        jr c,fx_skip
-        ld a,(a_x)
-        add a,c
-        or e
-        ld e,a                  ; DE = the screen byte
-        ld a,(hl)
-        inc hl
-        bit 7,a
-        jr z,fx_hi
-        and 0x0F
-        ld c,a
-        ld a,(de)
-        and 0xF0
-        or c
-        ld (de),a
-        jr fx_n
-fx_hi:  rlca                    ; the value (0-15) into the left pixel
-        rlca
-        rlca
-        rlca
-        ld c,a
-        ld a,(de)
-        and 0x0F
-        or c
-        ld (de),a
-        jr fx_n
-fx_skip:
-        inc hl
-fx_n:   pop bc
-        djnz fx_l
-        ret
-
-a_sx:   defw 0
 a_skip: defb 0
 a_x:    defb 0
 a_y:    defb 0
 a_w:    defb 0
-act_mode: defb 2
 
 div_hl_a:                       ; HL = HL / A, A = the remainder
         ld c,a
@@ -746,6 +1068,162 @@ dv_l:   add hl,hl
         sub c
         inc l
 dv_n:   djnz dv_l
+        ret
+
+; ---------------------------------------------------------------- the room in front of an actor
+; B x byte, E y, C width, D height: the actor's box. Each piece of the room's z-plane that meets it is
+; copied over it again (see-through: the piece's other pixels are its KEY), only where they meet.
+fg_lo:  equ 0x705A
+fg_ly:  equ 0x705B
+fg_wd:  equ 0x705C
+fg_hd:  equ 0x705D
+fg_over:
+        ld a,b
+        ld (fg_sx),a
+        ld a,e
+        ld (fg_y),a
+        ld a,c
+        ld (fg_w),a
+        ld a,d
+        ld (fg_h),a
+        ld hl,piece_tab
+        ld b,NPIECES
+fo_l:   push bc
+        push hl
+        push hl
+        pop iy
+        call fg_piece
+        pop hl
+        ld de,9
+        add hl,de
+        pop bc
+        djnz fo_l
+        ret
+
+fg_piece:                       ; IY = the piece: SRC (3), room x (2), y, width, height, KEY
+        ld l,(iy+3)             ; its left edge on the screen (signed)
+        ld h,(iy+4)
+        ld a,(cam)
+        ld e,a
+        ld d,0
+        or a
+        sbc hl,de
+        ld (fg_px),hl
+        ld a,(fg_sx)            ; lo = max(left, box x)
+        ld e,a
+        ld d,0
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        jp p,fp_1
+        ex de,hl
+fp_1:   push hl                 ; (lo)
+        ld hl,(fg_px)           ; hi = min(left + width, box x + width)
+        ld e,(iy+6)
+        ld d,0
+        add hl,de
+        ld a,(fg_sx)
+        ld e,a
+        ld a,(fg_w)
+        add a,e
+        ld e,a
+        ld d,0
+        push hl
+        or a
+        sbc hl,de
+        pop hl
+        jp m,fp_2
+        ex de,hl
+fp_2:   pop de                  ; DE = lo, HL = hi
+        or a
+        sbc hl,de
+        ret m
+        ret z
+        ld a,l
+        ld (fg_wd),a
+        ld a,e
+        ld (fg_lo),a
+        ld a,(iy+5)             ; lo y = max(piece y, box y)
+        ld c,a
+        ld a,(fg_y)
+        cp c
+        jr nc,fp_3
+        ld a,c
+fp_3:   ld (fg_ly),a
+        ld b,a
+        ld a,(iy+5)             ; hi y = min(piece y + height, box y + height)
+        add a,(iy+7)
+        ld c,a
+        ld a,(fg_y)
+        ld hl,fg_h
+        add a,(hl)
+        cp c
+        jr c,fp_4
+        ld a,c
+fp_4:   sub b
+        ret c
+        ret z
+        ld (fg_hd),a
+        ; SRC = the piece + (lo y - piece y) x width + (lo - left)
+        ld a,(fg_ly)
+        sub (iy+5)
+        ld e,(iy+6)
+        call mul_a_e            ; HL = A x E
+        ld a,(fg_lo)
+        ld e,a
+        ld d,0
+        add hl,de
+        ld de,(fg_px)
+        or a
+        sbc hl,de
+        ld e,(iy+0)
+        ld d,(iy+1)
+        add hl,de
+        ld a,(iy+2)
+        adc a,0
+        ld (job+0),hl
+        ld e,a
+        ld a,(job+1)
+        add a,(BIMG & 3) * 64
+        ld (job+1),a
+        ld a,e
+        adc a,BIMG >> 2
+        ld (job+2),a
+        ld a,(fg_ly)            ; DST = 8000 + lo y x 128 + lo
+        call line_addr
+        ld a,(fg_lo)
+        or l
+        ld (job+3),a
+        ld a,h
+        ld (job+4),a
+        ld a,(fg_wd)
+        ld (job+5),a
+        ld a,(fg_hd)
+        ld (job+6),a
+        ld l,(iy+6)
+        ld h,0
+        ld (job+7),hl
+        ld hl,128
+        ld (job+9),hl
+        xor a
+        ld (job+11),a
+        ld a,(iy+8)
+        ld (job+12),a
+        ld a,(act_mode)
+        ld (job+13),a
+        ld a,1
+        ld (job+14),a
+        jp bl_job
+
+mul_a_e:                        ; HL = A x E
+        ld hl,0
+        ld d,0
+        or a
+        ret z
+        ld b,a
+me_l:   add hl,de
+        djnz me_l
         ret
 
 ; ---------------------------------------------------------------- the music (SAMantha, channels 0 and 1)
@@ -777,57 +1255,10 @@ ms_r:   ld e,(hl)
         ld e,1
         call se_w
         ld a,0x1D
-        call se_w
-        ld hl,0
-        ld (mus_t),hl
-        ld a,1                  ; as music_tick sees mus_t 0: LOOP is block 1 already (mus_regs)
-        ld (mus_ph),a
-        ret
-; START (block 0), LEN 65536 words, LOOP (block 1), LOOPLEN 65536 words, PERIOD 322, VOLUME 64
+        jp se_w
+; START, LEN 65536 words (128K), LOOP the same, LOOPLEN 65536 words, PERIOD 322 (11015 Hz), VOLUME 64
 mus_regs:
-        defb 0,0x80,MUSPG, 0,0, 0,0x80,MUSPG+8, 0,0, 322 & 0xFF,322 >> 8, 64
-
-music_tick:                     ; half-way through each block, the loop goes to the other one
-        ld hl,(mus_t)
-        ld a,(dfr)
-        ld e,a
-        ld d,0
-        add hl,de
-        ld de,2*BLOCKF
-        push hl
-        or a
-        sbc hl,de
-        pop hl
-        jr c,mt_1
-        or a
-        sbc hl,de
-mt_1:   ld (mus_t),hl
-        ; while a block plays, LOOP is set to the other one, half-way through it (well away from
-        ; the change-over, so the frame count can drift): 0 = mid block 0 to mid block 1, LOOP =
-        ; block 1; 1 = mid block 1 to mid block 0, LOOP = block 0
-        ld de,BLOCKF/2
-        or a
-        sbc hl,de
-        ld a,1
-        jr c,mt_2               ; before mid block 0
-        ld de,BLOCKF
-        sbc hl,de
-        ld a,0
-        jr c,mt_2               ; before mid block 1
-        ld a,1
-mt_2:   ld hl,mus_ph
-        cp (hl)
-        ret z
-        ld (hl),a
-        ld e,MUSPG+8            ; the other block's page
-        or a
-        jr z,mt_3
-        ld e,MUSPG
-mt_3:   ld a,0x07
-        call se_w
-        ld a,0x17
-        call se_w
-        ret
+        defb 0,0x80,MUSPG, 0,0, 0,0x80,MUSPG, 0,0, 322 & 0xFF,322 >> 8, 64
 
 ; ---------------------------------------------------------------- screen helpers
 line_addr:                      ; A = line -> HL = 8000 + line x 128
@@ -892,15 +1323,13 @@ pp_l:   ld a,(hl)
         ld a,(hl)               ; ink
         inc hl
         push hl
-        call print_at_hl
+        call print_at
         pop hl
 pp_s:   ld a,(hl)               ; past the text
         inc hl
         or a
         jr nz,pp_s
         jr pp_l
-print_at_hl:                    ; (the text follows the 3 bytes)
-        jp print_at
 
 put_fps:
         ld hl,s_blit
@@ -1112,20 +1541,39 @@ q_hi:   ld sp,(bas_sp)
         ret
 
 ; ---------------------------------------------------------------- tables and text
-; actors: x (quarter pixels), y, dir, speed, min, max (8-pixel units), state, time (2), actor, pause
+; the game's state, from gt_acc: gt_acc, seed, cand_cur, chand_st, flip_cur, flip_wt, grp_cur, grp_st, grp_wt
+var_init:
+        defb 0,0x5A,0,0,0,10,255,0,5
+var_init_end:
+
+; actors: x (quarter pixels), y, dir, speed, min, max (8-pixel units), state, time / sequence (2),
+; first frame / sequence (2: first, frames a direction), pause, kind, frames in the kitchen (2)
 act_init:
-        defw 40*4
+        defw 40*4                               ; Guybrush
         defb 136,0,5,4,74,0
         defw 0
-        defb 0,60,0,0,0,0
-        defw 300*4
-        defb 122,1,3,10,70,0
+        defb GB_FIRST,GB_NFR,60,0
         defw 0
-        defb 1,40,0,0,0,0
-        defw 500*4
-        defb 143,1,4,20,76,0
+        defw 600*4                              ; the cook, in the kitchen at first
+        defb 125,1,3,58,75,0
         defw 0
-        defb 2,25,0,0,0,0
+        defb CK_FIRST,CK_NFR,80,2
+        defw 150
+        defw BOSS_X*4                           ; the important-looking pirates
+        defb BOSS_Y,0,0,0,0,0
+        defw boss_seq0,boss_seq0
+        defb 0,1
+        defw 0
+        defw BOSS_X*4
+        defb BOSS_Y,0,0,0,0,0
+        defw boss_seq1,boss_seq1
+        defb 0,1
+        defw 0
+        defw BOSS_X*4
+        defb BOSS_Y,0,0,0,0,0
+        defw boss_seq2,boss_seq2
+        defb 0,1
+        defw 0
 
 def_clut:
         defb 0,17,34,51,68,85,102,127,0,17,34,51,68,85,102,127

@@ -130,3 +130,75 @@ def actor_frames(c, cmap, walk=9, stand=5):
                 limbs[l] = v[f % len(v)]
         frames.append(compose(c, info, limbs, cmap))
     return frames, compose(c, info, base, cmap)
+
+
+# ---------------------------------------------------------------- a room's objects and z-plane
+# After the room's 32-byte header and resource: one packed stream (the packer above; 0xFF ends it, though
+# inside the background 0x80-0xFF are all copies) holding the background (w x h / 2), 85 bytes we don't use,
+# the z-plane (w / 8 bytes a row, bit 7 the left pixel; 1 = in front of the actors) and more. Then, for
+# objects 3 onwards of the resource's object table (16 bytes each at the resource's first word: id, x / 8,
+# y / 8, w / 8, h, ...), a 2-byte length and a packed picture: 1 byte, then w x h / 2 pixel bytes, then a
+# mask of w / 8 bytes a row (1 = the object's pixel).
+
+def _unpack_to_ff(src, pos):
+    out = bytearray()
+    while True:
+        t = src[pos]
+        pos += 1
+        if t == 0xFF:
+            return bytes(out), pos
+        if t < 0x80:
+            out += src[pos:pos + t + 1]
+            pos += t + 1
+        else:
+            dist = src[pos] | src[pos + 1] << 8
+            pos += 2
+            for _ in range((t & 0x7F) + 3):
+                out.append(out[-dist])
+
+
+def room_objects(d, n):
+    """The room's z-plane and objects: dict(z=bytes, zw=bytes a row, objs=[dict(id, x, y, w, h, img, mask)])
+    with img None for an object without a picture; img/mask as rows of pixel values / 0-1."""
+    off, size = entry(d, ROOMS, n)
+    r = d[off:off + size]
+    w, h = W(r, 0), W(r, 2)
+    res_len = W(r, 10)
+    R = r[0x20:0x20 + res_len]
+    # the first stream: 0x80-0xFF copy here too, so it ends where the copy's distance is 0
+    pos, out = 0x20 + res_len + 2, bytearray()
+    while True:
+        t = r[pos]
+        pos += 1
+        if t < 0x80:
+            out += r[pos:pos + t + 1]
+            pos += t + 1
+            continue
+        dist = r[pos] | r[pos + 1] << 8
+        if dist == 0:
+            pos += 0          # this 0xFF ended it; the object list starts after it
+            break
+        pos += 2
+        for _ in range((t & 0x7F) + 3):
+            out.append(out[-dist])
+    zw = w // 8
+    z0 = w * h // 2 + 85
+    z = bytes(out[z0:z0 + zw * h])
+    tab = W(R, 0)
+    nobj = r[4]
+    objs = []
+    for i in range(nobj):
+        e = R[tab + 16 * i:tab + 16 * i + 16]
+        objs.append(dict(id=e[0] | e[1] << 8, x=e[2] * 8, y=e[3] * 8, w=e[4] * 8, h=e[5], img=None, mask=None))
+    for o in objs[2:]:
+        L = r[pos] | r[pos + 1] << 8
+        if L:
+            b, q = _unpack_to_ff(r, pos + 2)
+            assert q == pos + 2 + L, 'object %d' % o['id']
+            ow, oh = o['w'], o['h']
+            pix, mk = b[1:1 + ow * oh // 2], b[1 + ow * oh // 2:]
+            o['img'] = [[(pix[y * ow // 2 + x // 2] >> (0 if x & 1 else 4)) & 15 for x in range(ow)] for y in range(oh)]
+            o['mask'] = [[(mk[y * ow // 8 + x // 8] >> (7 - x % 8)) & 1 for x in range(ow)] for y in range(oh)]
+        pos += 2 + L
+    assert pos == size
+    return dict(z=z, zw=zw, objs=objs)
