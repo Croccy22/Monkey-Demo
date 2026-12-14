@@ -100,14 +100,16 @@ scr_b:    equ 0x7080
 ; per screen: the marked places: a count, then NDIRTY x 5 bytes (room x byte (2), y, width, height)
 dirty_a:  equ 0x70A0
 dirty_b:  equ 0x70E0
+cur_pic:  equ 0x7120           ; NSLOTS: the picture each object slot shows (art.py SLOTS)
 ; the actors: NACT x 16 bytes
 act:      equ 0x7140
-; actor: +0 x (quarter pixels, 2 bytes), +2 y (feet), +3 dir (0 right, 1 left), +4 speed (quarter pixels
-; a frame), +5 min x (8-pixel units), +6 max x (8-pixel units), +7 state (0 walking, else frames left
-; standing), +8 walk time (2 bytes; kind 1: the place in its sequence), +10 first frame (kind 1: the
-; sequence's start, 2 bytes), +11 frames a direction, +12 pause (frames), +13 kind (0 walks, 1 a sequence
-; on the game's clock, 2 the cook: walks, goes into the kitchen, in front of the room's z-plane no),
-; +14 frames left in the kitchen (2 bytes)
+order:    equ 0x7190           ; NACT: the actors in the order they're drawn (by their feet)
+; actor: +0 x (quarter pixels, 2 bytes), +2 y (feet), +3 facing (0 right, 1 left), +4 bit 0 going back
+; along the route, bit 1 behind the z-plane (its walk box's mask), +5 the step on its route (2 bytes), +7
+; state (0 walking, else frames left standing), +8 walk time (2 bytes; kind 1: the place in its sequence),
+; +10 first frame (kind 1: the sequence's start, 2 bytes), +11 frames a direction, +12 pause (frames), +13
+; kind (0 Guybrush: walks his route; 1 a sequence on the game's clock, behind the z-plane; 2 the cook: walks
+; his route out of the kitchen and back, then stays in), +14 frames left in the kitchen (2 bytes)
 
         dump 4,0
         org 0
@@ -194,6 +196,10 @@ hb_old: ld (act_mode),a
         ld hl,var_init          ; the game's state
         ld de,gt_acc
         ld bc,var_init_end-var_init
+        ldir
+        ld hl,slot_init         ; the pictures showing
+        ld de,cur_pic
+        ld bc,NSLOTS
         ldir
         ld hl,grp_shown         ; every group on its first picture
         ld b,NGROUPS
@@ -351,7 +357,7 @@ mc_2:   ld a,l
         ld (cam),a
         ret
 
-move_one:                       ; ix = the actor; dfr frames of it
+move_one:                       ; ix = the actor; dfr frames of it, along its route
         ld a,(ix+13)
         cp 1
         ret z                   ; a sequence: moved by the game's clock
@@ -374,16 +380,16 @@ mo_k:   ld (ix+14),l
         ret
 mo_go:  ld a,(dfr)
         or a
-        ret z
+        jp z,mo_pos
         ld b,a
 mo_f:   ld a,(ix+7)
         or a
         jr z,mo_walk
-        dec (ix+7)              ; standing: count down, then walk the other way
+        dec (ix+7)              ; standing: count down, then back the other way
         jr nz,mo_next
-        ld a,(ix+3)
+        ld a,(ix+4)
         xor 1
-        ld (ix+3),a
+        ld (ix+4),a
         jr mo_next
 mo_walk:
         ld l,(ix+8)             ; the walk's time
@@ -391,61 +397,81 @@ mo_walk:
         inc hl
         ld (ix+8),l
         ld (ix+9),h
-        ld l,(ix+0)
-        ld h,(ix+1)
-        ld e,(ix+4)
-        ld d,0
-        ld a,(ix+3)
-        or a
-        jr nz,mo_left
-        add hl,de
-        ld a,(ix+6)             ; past the right end? (8-pixel units x 32 = quarter pixels)
-        jr mo_chk
-mo_left:
+        ld l,(ix+5)
+        ld h,(ix+6)
+        bit 0,(ix+4)
+        jr nz,mo_back
+        inc hl                  ; forwards: at the far end, stand
+        ld (ix+5),l
+        ld (ix+6),h
+        call route_len          ; DE = steps - 1
         or a
         sbc hl,de
-        ld a,(ix+5)
-mo_chk: ld (ix+0),l
-        ld (ix+1),h
-        push hl                 ; the end in quarter pixels
-        ld l,a
-        ld h,0
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        add hl,hl
-        ex de,hl
-        pop hl
-        ld a,(ix+3)
-        or a
-        jr nz,mo_cl
-        or a
-        sbc hl,de               ; right: x >= end?
         jr c,mo_next
-        jr mo_stop
-mo_cl:  or a
-        sbc hl,de               ; left: x < end?
-        jr nc,mo_next
-mo_stop:
-        ld (ix+0),e
-        ld (ix+1),d
-        ld a,(ix+13)            ; the cook at the kitchen door: in he goes
+        ld a,(ix+12)
+        ld (ix+7),a
+        jr mo_next
+mo_back:
+        dec hl                  ; backwards: at the start, stand (the cook goes in)
+        ld (ix+5),l
+        ld (ix+6),h
+        ld a,h
+        or l
+        jr nz,mo_next
+        ld a,(ix+13)
         cp 2
-        jr nz,mo_st
-        ld a,(ix+3)
-        or a
-        jr nz,mo_st
-        inc a
-        ld (ix+3),a             ; (he comes out facing left)
+        jr nz,mo_bs
+        res 0,(ix+4)            ; (out again next time)
         ld (ix+14),HIDE & 255
         ld (ix+15),HIDE >> 8
-        ret
-mo_st:  ld a,(ix+12)
+        jr mo_pos
+mo_bs:  ld a,(ix+12)
         ld (ix+7),a
 mo_next:
         dec b
         jp nz,mo_f
+mo_pos: call route_base         ; the step's place, facing and mask
+        ld l,(ix+5)
+        ld h,(ix+6)
+        add hl,hl
+        add hl,hl
+        add hl,de
+        ld a,(hl)
+        ld (ix+0),a
+        inc hl
+        ld a,(hl)
+        ld (ix+1),a
+        inc hl
+        ld a,(hl)
+        ld (ix+2),a
+        inc hl
+        ld a,(hl)
+        and 1
+        xor (ix+4)
+        and 1
+        ld (ix+3),a
+        ld a,(hl)
+        and 2
+        ld c,a
+        ld a,(ix+4)
+        and 1
+        or c
+        ld (ix+4),a
+        ret
+
+route_base:                     ; DE = the actor's route
+        ld de,path_gb
+        ld a,(ix+13)
+        or a
+        ret z
+        ld de,path_ck
+        ret
+route_len:                      ; DE = its steps - 1
+        ld de,GB_PLEN-1
+        ld a,(ix+13)
+        or a
+        ret z
+        ld de,CK_PLEN-1
         ret
 
 ; ---------------------------------------------------------------- the game's clock (10 a second)
@@ -577,6 +603,16 @@ rn_x:   pop bc
 ; patch A: the object's picture into the room in the board's memory (the Z80: HMPR bit 7 puts the board's
 ; memory at 8000 (LEPR) and C000 (HEPR)), then the place marked for both screens
 patch:  push ix
+        push af                 ; the slot shows this picture now
+        ld e,a
+        ld d,0
+        ld hl,patch_slot
+        add hl,de
+        ld e,(hl)
+        ld hl,cur_pic
+        add hl,de
+        pop af
+        ld (hl),a
         ld l,a
         ld h,0
         add hl,hl
@@ -724,13 +760,26 @@ dm_l:   push bc
         pop bc
         djnz dm_l
 df_actors:
-        ld ix,act
+        call sort_actors
         push iy
         pop hl
         inc hl                  ; HL = this screen's boxes, filled in as the actors are drawn
+        ld de,order
         ld b,NACT
 da_l:   push bc
+        push de
         push hl
+        ld a,(de)               ; IX = the next actor (by their feet: further back first)
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,act
+        add hl,de
+        push hl
+        pop ix
         call draw_actor         ; -> B x, E y, C width, D height (C = 0: not drawn)
         pop hl
         ld (hl),b
@@ -744,16 +793,72 @@ da_l:   push bc
         ld a,c
         or a
         jr z,da_nf
-        ld a,(ix+13)            ; the cook: the room in front of him over him again
-        cp 2
-        jr nz,da_nf
-        push hl
+        ld a,(ix+13)            ; behind the z-plane: the room in front of it over it again
+        cp 1
+        jr z,da_fg
+        bit 1,(ix+4)
+        jr z,da_nf
+da_fg:  push hl
         call fg_over
         pop hl
-da_nf:  ld de,16
-        add ix,de
+da_nf:  pop de
+        inc de
         pop bc
         djnz da_l
+        ret
+
+sort_actors:                    ; order = the actors by y, the smallest first (as SCUMM draws them)
+        ld hl,order
+        xor a
+so_i:   ld (hl),a
+        inc hl
+        inc a
+        cp NACT
+        jr nz,so_i
+        ld c,1
+so_o:   ld b,c
+so_j:   ld a,b
+        or a
+        jr z,so_n
+        ld hl,order
+        ld e,b
+        ld d,0
+        add hl,de
+        ld a,(hl)
+        call act_y
+        ld e,a
+        dec hl
+        ld a,(hl)
+        call act_y
+        cp e
+        jr c,so_n
+        jr z,so_n
+        ld a,(hl)               ; swap
+        inc hl
+        ld d,(hl)
+        ld (hl),a
+        dec hl
+        ld (hl),d
+        dec b
+        jr so_j
+so_n:   inc c
+        ld a,c
+        cp NACT
+        jr nz,so_o
+        ret
+act_y:  push hl                 ; A = an actor -> its y
+        push de
+        ld l,a
+        ld h,0
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        ld de,act+2
+        add hl,de
+        ld a,(hl)
+        pop de
+        pop hl
         ret
 
 ; the room window: one job, 128 x 144 from the room at the camera
@@ -1086,7 +1191,7 @@ fg_over:
         ld (fg_w),a
         ld a,d
         ld (fg_h),a
-        ld hl,piece_tab
+        ld hl,piece_tab         ; the room's z-plane
         ld b,NPIECES
 fo_l:   push bc
         push hl
@@ -1098,6 +1203,29 @@ fo_l:   push bc
         add hl,de
         pop bc
         djnz fo_l
+        ld hl,cur_pic           ; the objects': each slot's picture as it shows now
+        ld b,NSLOTS
+fs_l:   push bc
+        push hl
+        ld l,(hl)
+        ld h,0
+        ld e,l
+        ld d,h
+        add hl,hl
+        add hl,hl
+        add hl,hl
+        add hl,de
+        ld de,objfg_tab
+        add hl,de
+        push hl
+        pop iy
+        ld a,(iy+6)
+        or a
+        call nz,fg_piece
+        pop hl
+        inc hl
+        pop bc
+        djnz fs_l
         ret
 
 fg_piece:                       ; IY = the piece: SRC (3), room x (2), y, width, height, KEY
@@ -1546,16 +1674,16 @@ var_init:
         defb 0,0x5A,0,0,0,10,255,0,5
 var_init_end:
 
-; actors: x (quarter pixels), y, dir, speed, min, max (8-pixel units), state, time / sequence (2),
+; actors: x (quarter pixels), y, facing, route flags, step (2), state, time / sequence (2),
 ; first frame / sequence (2: first, frames a direction), pause, kind, frames in the kitchen (2)
 act_init:
-        defw 40*4                               ; Guybrush
-        defb 136,0,5,4,74,0
+        defw 50*4                               ; Guybrush, at the start of his route
+        defb 130,0,0,0,0,0
         defw 0
         defb GB_FIRST,GB_NFR,60,0
         defw 0
-        defw 600*4                              ; the cook, in the kitchen at first
-        defb 125,1,3,58,75,0
+        defw 630*4                              ; the cook, in the kitchen at first
+        defb 121,1,2,0,0,0
         defw 0
         defb CK_FIRST,CK_NFR,80,2
         defw 150

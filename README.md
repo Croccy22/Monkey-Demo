@@ -17,6 +17,12 @@ own copy of the game's files (MI1.DAT, MUSIC.SND). **None of that data is ever c
   by the Z80 (a patch: the clean room with that picture on it) and marked for both screens; each frame on
   the hidden screen either the whole window (camera moved) or the actors' old boxes and the marked places,
   then the actors (see-through by nibble), then the z-plane pieces over the cook.
+- Owner's test of version 2 (21:16): 19 fps scrolling, 44 still; the layering wrong. Fixed: the actors
+  are drawn in order of their feet (as SCUMM), Guybrush and the cook follow routes through the room's walk
+  boxes (resource word 1: 11 boxes of 20 bytes, 4 corners and a mask; x 43-330 by the tables mask 1), and
+  an actor in a mask-1 box (and the important-looking pirates) gets the room's z-plane over it again, and
+  the in-front parts of whatever picture each object shows (an object's own z-plane replaces the room's
+  under it). Version 2.1 goes on as `/Demos/monkeyblit3.mgt`.
 - `test_miblit.py` (Sam-FPGA's model): both blitter kinds pass. Version 1 is on the card as
   `/Demos/monkeyblit.mgt` (owner: 25 fps scrolling, 50 still); version 2 goes on as `/Demos/monkeyblit2.mgt`.
 

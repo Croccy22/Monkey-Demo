@@ -115,6 +115,7 @@ def main():
     ap.add_argument('--version', type=int, default=5)
     ap.add_argument('--png')
     ap.add_argument('--frames', type=int, default=600)
+    ap.add_argument('--shots', type=lambda t: set(map(int, t.split(','))), default=set())
     a = ap.parse_args()
     s = Sam(a.version)
     sym = s.sym
@@ -154,7 +155,7 @@ def main():
             check(diff and all(i in inside for i in diff), 'the room in the board memory: objects changed (%d bytes), only where they are' % len(diff))
             ok = all(bytes(s.ext.get(32 + ap_ + p, b'')) == s.mus[p * PAGE:(p + 1) * PAGE] for p in range(8))
             check(ok, 'the music is in the board memory after it')
-        if a.png and f % 100 == 99:
+        if a.png and (f % 100 == 99 or f in a.shots):
             s.screen_png(os.path.join(a.png, 'v%d_f%04d.png' % (a.version, f + 1)))
     v = s.ram[5]
     n = a.frames - 1 - f0[2]

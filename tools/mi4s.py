@@ -202,3 +202,10 @@ def room_objects(d, n):
         pos += 2 + L
     assert pos == size
     return dict(z=z, zw=zw, objs=objs)
+
+
+def room_resource(d, n):
+    """The room's resource (after its 32-byte header): word 0 the object table, word 1 the walk boxes ..."""
+    off, size = entry(d, ROOMS, n)
+    r = d[off:off + size]
+    return r[0x20:0x20 + W(r, 10)]

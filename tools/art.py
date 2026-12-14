@@ -33,6 +33,14 @@ FLIP = [369, 368]                                 # 207: 369 for 1 s, 368 for 2 
 GROUPS = [341, 344, 347, 350, 353, 356, 359, 362, 365]   # 208-210: the pirates at the tables, 3 pictures each
 STILL = [373, 374, 375, 376, 377]                 # one picture each (the mugs): part of the room
 ANIM = CANDLE + CHAND + CHAIN + FLIP + [g + i for g in GROUPS for i in range(3)]
+# the slots (one picture showing in each): candle, chandelier, chain, 368/369, the groups, the stills
+SLOTS = [CANDLE, CHAND, CHAIN, FLIP] + [[g, g + 1, g + 2] for g in GROUPS] + [[m] for m in STILL]
+PICS = ANIM + STILL                                # every picture: patch_tab, objfg_tab in this order
+# the walk boxes' masks (room 28: x43-330 by the tables 1, the middle and right 0): routes through them
+GB_ROUTE = [(50, 130), (98, 133), (121, 133), (150, 135), (330, 135), (348, 138), (367, 140), (466, 140),
+            (530, 134), (600, 130)]
+CK_ROUTE = [(630, 121), (595, 125), (540, 131), (480, 137)]   # from the kitchen door out (scripts 215-216)
+GB_SPEED, CK_SPEED = 1.25, 0.75                    # pixels a frame
 
 # the actors: (name, costume, walk anim, stand anim, limbs (None = all))
 GUYBRUSH = (1, 9, 5)
@@ -93,7 +101,7 @@ def main():
 
     # the patches: none crossing a page
     patches = []
-    for oid in ANIM:
+    for oid in PICS:
         o = objs[oid]
         px = [row[:] for row in clean]
         put(px, oid)
@@ -161,6 +169,11 @@ def main():
 
     # the pieces in front of the actors: the z-plane's shapes (8-connected), whole bytes
     z = [[(ro['z'][y * ro['zw'] + x // 8] >> (7 - x % 8)) & 1 for x in range(W)] for y in range(H)]
+    for oid in PICS:                               # an object's own z-plane replaces the room's under it
+        o = objs[oid]
+        for y in range(o['y'], o['y'] + o['h']):
+            for x in range(o['x'], o['x'] + o['w']):
+                z[y][x] = 0
     seen = [[0] * W for _ in range(H)]
     pieces = []
     for y in range(H):
@@ -192,6 +205,66 @@ def main():
                         lo = room[q][p + 1] if (p + 1, q) in inside else key
                         art.append(hi << 4 | lo)
                 pieces.append(dict(off=off, xb=x0 // 2, y=y0, wb=(x1 - x0) // 2, h=y1 - y0, key=key * 17))
+
+    # each picture's own z-plane (its pixels in front of the actors), as it shows (the stills on top)
+    objfg = []
+    for oid in PICS:
+        o = objs[oid]
+        px = [row[:] for row in clean]
+        put(px, oid)
+        for still in STILL:
+            put(px, still)
+        on = [(x, y) for y in range(o['h']) for x in range(o['w']) if o['mask'][y][x]]
+        if not on:
+            objfg.append(None)
+            continue
+        x0 = min(x for x, _ in on) & ~1
+        x1 = (max(x for x, _ in on) + 2) & ~1
+        y0, y1 = min(y for _, y in on), max(y for _, y in on) + 1
+        used = set(px[o['y'] + y][o['x'] + x] for x, y in on)
+        key = next(k for k in range(15, -1, -1) if k not in used)
+        off = len(art)
+        for y in range(y0, y1):
+            for x in range(x0, x1, 2):
+                hi = px[o['y'] + y][o['x'] + x] if o['mask'][y][x] else key
+                lo = px[o['y'] + y][o['x'] + x + 1] if o['mask'][y][x + 1] else key
+                art.append(hi << 4 | lo)
+        objfg.append(dict(off=off, xb=(o['x'] + x0) // 2, y=o['y'] + y0, wb=(x1 - x0) // 2, h=y1 - y0, key=key * 17))
+
+    # the walk boxes (resource word 1: a count, then 20 bytes each: 4 corners (x, y words: ul, ur, lr, ll),
+    # the mask, ...); a route is followed a step a frame, each step with its box's mask
+    R = mi4s.room_resource(d, ROOM)
+    bo = R[2] | R[3] << 8
+    boxes = []
+    for i in range(R[bo]):
+        e = R[bo + 1 + 20 * i:bo + 21 + 20 * i]
+        c = [e[2 * k] | e[2 * k + 1] << 8 for k in range(8)]
+        boxes.append(dict(ul=(c[0], c[1]), ur=(c[2], c[3]), lr=(c[4], c[5]), ll=(c[6], c[7]), mask=e[16]))
+
+    def box_mask(x, y):
+        best = None
+        for b in boxes:
+            ys = [b['ul'][1], b['ur'][1], b['lr'][1], b['ll'][1]]
+            xs = [b['ul'][0], b['ur'][0], b['lr'][0], b['ll'][0]]
+            if min(ys) - 1 <= y <= max(ys) + 1 and min(xs) - 1 <= x <= max(xs) + 1:
+                return b['mask']
+            dd = (x - sum(xs) / 4) ** 2 + (y - sum(ys) / 4) ** 2
+            if best is None or dd < best[0]:
+                best = (dd, b['mask'])
+        return best[1]
+
+    def path(route, speed):
+        pts = []
+        for (ax, ay), (bx, by) in zip(route, route[1:]):
+            n = max(1, int(((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5 / speed))
+            for k in range(n):
+                x, y = ax + (bx - ax) * k / n, ay + (by - ay) * k / n
+                pts.append((round(x * 4), round(y), 1 if bx < ax else 0, box_mask(x, y)))
+        x, y = route[-1]
+        pts.append((x * 4, y, pts[-1][2], box_mask(x, y)))
+        return pts
+    gb_path = path(GB_ROUTE, GB_SPEED)
+    ck_path = path(CK_ROUTE, CK_SPEED)
 
     art_pages = -(-len(art) // PAGE)
     art += bytes(art_pages * PAGE - len(art))
@@ -238,14 +311,35 @@ def main():
     for name, lst in names:
         out.append('%s: equ %d' % (name, ANIM.index(lst[0])))
     out.append('NGROUPS: equ %d' % len(GROUPS))
+    out.append('P_STILL: equ %d' % len(ANIM))
+    out.append('NSLOTS: equ %d' % len(SLOTS))
+    out.append('; each picture: the slot it shows in; then each slot: the picture it shows at first')
+    table('patch_slot', [next(k for k, sl in enumerate(SLOTS) if oid in sl) for oid in PICS])
+    table('slot_init', [PICS.index(sl[0]) for sl in SLOTS])
+    out.append('; each picture\'s own z-plane (9 bytes, as piece_tab; bytes a row 0: none)')
+    out.append('objfg_tab:')
+    for f in objfg:
+        if f is None:
+            out.append('        defb 0,0,0,0,0,0,0,0,0')
+        else:
+            o = f['off']
+            out.append('        defb %d,%d,%d,%d,%d,%d,%d,%d,%d' % (o & 255, (o >> 8) & 255, o >> 16, f['xb'] & 255, f['xb'] >> 8, f['y'], f['wb'], f['h'], f['key']))
+    for name, pts in (('gb', gb_path), ('ck', ck_path)):
+        out.append('%s_PLEN: equ %d' % (name.upper(), len(pts)))
+        out.append('; %s\'s route: x (quarter pixels, 2), y, bit 0 heading left (going forwards), bit 1 behind the z-plane' % name)
+        out.append('path_%s:' % name)
+        for i in range(0, len(pts), 4):
+            out.append('        defb ' + ','.join('%d,%d,%d,%d' % (x & 255, x >> 8, y, lft | m << 1) for x, y, lft, m in pts[i:i + 4]))
     out.append('; each piece in front of the actors (9 bytes): SRC from BIMG (3), the room x byte (2), y, bytes a row, rows, KEY')
     out.append('piece_tab:')
     for p in pieces:
         o = p['off']
         out.append('        defb %d,%d,%d,%d,%d,%d,%d,%d,%d' % (o & 255, (o >> 8) & 255, o >> 16, p['xb'] & 255, p['xb'] >> 8, p['y'], p['wb'], p['h'], p['key']))
     open(os.path.join(OUT, 'data.asm'), 'w').write('\n'.join(out) + '\n')
-    print('art.bin %d bytes (%d pages): room, %d patches, %d frames (Guybrush %d, cook %d, bosses %s), %d pieces in front'
-          % (len(art), art_pages, len(patches), len(frames), 2 * gb_n, 2 * ck_n, [len(set(s)) for s in bosses], len(pieces)))
+    print('art.bin %d bytes (%d pages): room, %d patches, %d frames (Guybrush %d, cook %d, bosses %s), %d pieces in front, '
+          '%d pictures with their own; routes %d and %d steps, behind at %d and %d'
+          % (len(art), art_pages, len(patches), len(frames), 2 * gb_n, 2 * ck_n, [len(set(s)) for s in bosses], len(pieces),
+             sum(1 for f in objfg if f), len(gb_path), len(ck_path), sum(p[3] for p in gb_path), sum(p[3] for p in ck_path)))
 
     if prev:
         from PIL import Image
