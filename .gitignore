@@ -5,3 +5,4 @@
 tools/build/
 *.mgt
 *.bin
+__pycache__/
